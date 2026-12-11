@@ -4,6 +4,16 @@ All notable changes to Stonies are documented here, newest first.
 
 ---
 
+## 2026-12-11 — Speakers play first time, and switching no longer stops the old one
+
+The Stonies player shuts itself down when its last connection from the box closes. Google's standard player doesn't, which is why both problems started when the Stonies player began working (29 Sep).
+
+### Fixed
+- The first play on a speaker the box wasn't already watching only bonged: the box disconnected straight after starting playback, before the cast monitor had connected. The monitor now takes over the connection the play was sent on, so the player is never left without one (and there's one speaker search instead of two)
+- Playing on a different speaker stopped the one already playing. The old speaker now keeps playing: the box keeps its connection open, without tracking it, until it finishes, is stopped, switches app or drops off the network (at most 3 speakers at once)
+
+---
+
 ## 2026-10-06 — Radio and podcast stickers
 
 ### Added

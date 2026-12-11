@@ -356,7 +356,29 @@ def _launch_receiver(cast, app_id, log_fn=None, timeout=8):
     return _fallback("did not start")
 
 
-def cast_audiobook(song, config_path, config_lock, pi_ip, start_index=0, start_time=0, log_fn=None):
+def _release_cast(cast, speaker_name, keep):
+    """Finish with the connection a cast that started was sent on.
+
+    The Stonies receiver shuts itself down when its last connection closes,
+    so disconnecting straight after starting playback stopped it (only the
+    bong was heard) unless the cast monitor already happened to be connected
+    to that speaker. keep (CastMonitor.adopt) takes the connection over so
+    the speaker is never left without one. Without keep, disconnect as before.
+    """
+    if keep is not None:
+        try:
+            keep(cast, speaker_name)
+            return
+        except Exception as e:
+            print(f"[Cast] Couldn't hand the connection to the monitor: {e}")
+    try:
+        cast.disconnect()
+    except Exception:
+        pass
+
+
+def cast_audiobook(song, config_path, config_lock, pi_ip, start_index=0, start_time=0, log_fn=None,
+                   keep=None):
     """Queue all chapters of an audiobook on the configured speaker. Raises on any failure."""
     from urllib.parse import quote
 
@@ -431,12 +453,14 @@ def cast_audiobook(song, config_path, config_lock, pi_ip, start_index=0, start_t
             inc_session_id=True,
         )
         mc.block_until_active(timeout=10)
-    finally:
+    except BaseException:
         cast.disconnect()
+        raise
+    _release_cast(cast, speaker_name, keep)
 
 
 def cast_url(song, url, mime, config_path, config_lock, title=None, album=None,
-             live=False, start_time=0, log_fn=None):
+             live=False, start_time=0, log_fn=None, keep=None):
     """Play one address on the configured speaker. Raises on any failure.
 
     Used for songs (served by the box), radio streams (live) and podcast
@@ -485,11 +509,13 @@ def cast_url(song, url, mime, config_path, config_lock, title=None, album=None,
             metadata=metadata,
         )
         mc.block_until_active(timeout=10)
-    finally:
+    except BaseException:
         cast.disconnect()
+        raise
+    _release_cast(cast, speaker_name, keep)
 
 
-def cast_song(song, config_path, config_lock, pi_ip, log_fn=None):
+def cast_song(song, config_path, config_lock, pi_ip, log_fn=None, keep=None):
     """Cast a song to the configured speaker. Raises on any failure."""
     from urllib.parse import quote
 
@@ -498,16 +524,16 @@ def cast_song(song, config_path, config_lock, pi_ip, log_fn=None):
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     mime = "audio/mp4" if ext == "m4a" else "audio/mpeg"
     url = f"http://{pi_ip}:5000/music/{quote(filename)}"
-    cast_url(song, url, mime, config_path, config_lock, log_fn=log_fn)
+    cast_url(song, url, mime, config_path, config_lock, log_fn=log_fn, keep=keep)
 
 
-def cast_radio(song, config_path, config_lock, log_fn=None):
+def cast_radio(song, config_path, config_lock, log_fn=None, keep=None):
     """Play a radio station's live stream."""
     url = song.get("stream_url", "")
     if not url:
         raise RuntimeError("This station has no stream address")
     cast_url(song, url, song.get("content_type") or "audio/mpeg", config_path, config_lock,
-             live=True, log_fn=log_fn)
+             live=True, log_fn=log_fn, keep=keep)
 
 
 def _update_song(songs_path, songs_lock, song_id, change):
@@ -522,7 +548,7 @@ def _update_song(songs_path, songs_lock, song_id, change):
         save_json(songs_path, songs)
 
 
-def cast_podcast(song, songs_path, songs_lock, config_path, config_lock, log_fn=None):
+def cast_podcast(song, songs_path, songs_lock, config_path, config_lock, log_fn=None, keep=None):
     """Read the podcast's feed, pick an episode (see streams.choose_episode)
     and play it straight from the podcast's site. Raises on any failure."""
     from streams import StreamError, get_episodes, choose_episode, episode_summary
@@ -562,15 +588,18 @@ def cast_podcast(song, songs_path, songs_lock, config_path, config_lock, log_fn=
     if log_fn:
         log_fn(f"Podcast episode: \"{episode['title']}\"" + (f" from {int(start // 60)} min in" if start >= 60 else ""))
     cast_url(song, episode["url"], episode.get("mime") or "audio/mpeg", config_path, config_lock,
-             title=episode["title"], album=song.get("name"), start_time=start, log_fn=log_fn)
+             title=episode["title"], album=song.get("name"), start_time=start, log_fn=log_fn,
+             keep=keep)
 
 
 def start_playback(song, songs_path, songs_lock, config_path, config_lock, pi_ip,
-                   chapter_index=None, log_fn=None):
+                   chapter_index=None, log_fn=None, keep=None):
     """Play any library item on the configured speaker. Raises on any failure.
 
     chapter_index: for stories, the chapter to start (from its beginning);
-    None resumes the saved place. Returns the chapter playing, or None."""
+    None resumes the saved place. Returns the chapter playing, or None.
+    keep: takes over the speaker connection once playback starts (pass
+    CastMonitor.adopt), see _release_cast."""
     kind = song.get("type")
     if kind in ("audiobook", "album"):
         prog = song.get("progress", {})
@@ -580,14 +609,14 @@ def start_playback(song, songs_path, songs_lock, config_path, config_lock, pi_ip
             start_index = prog.get("chapter_index", 0)
             start_time = prog.get("current_time", 0)
         cast_audiobook(song, config_path, config_lock, pi_ip,
-                       start_index=start_index, start_time=start_time, log_fn=log_fn)
+                       start_index=start_index, start_time=start_time, log_fn=log_fn, keep=keep)
         return start_index
     if kind == "radio":
-        cast_radio(song, config_path, config_lock, log_fn=log_fn)
+        cast_radio(song, config_path, config_lock, log_fn=log_fn, keep=keep)
     elif kind == "podcast":
-        cast_podcast(song, songs_path, songs_lock, config_path, config_lock, log_fn=log_fn)
+        cast_podcast(song, songs_path, songs_lock, config_path, config_lock, log_fn=log_fn, keep=keep)
     else:
-        cast_song(song, config_path, config_lock, pi_ip, log_fn=log_fn)
+        cast_song(song, config_path, config_lock, pi_ip, log_fn=log_fn, keep=keep)
     return None
 
 
@@ -712,6 +741,7 @@ def _daemon_iteration(state, pn532, songs_path, songs_lock, config_path,
                                 chapter = start_playback(
                                     s, songs_path, songs_lock, config_path, config_lock,
                                     pi_ip, log_fn=state.add_log,
+                                    keep=monitor.adopt if monitor else None,
                                 )
                                 state.set_now_playing(s["id"], chapter_index=chapter)
                                 if monitor:

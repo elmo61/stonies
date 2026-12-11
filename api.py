@@ -1134,7 +1134,8 @@ def create_app(state, songs_lock, config_lock, music_folder, import_folder, imag
         try:
             state.add_log(f"Web play: \"{song['name']}\"...")
             chapter = start_playback(song, songs_path, songs_lock, config_path, config_lock,
-                                     pi_ip, chapter_index=chapter_index, log_fn=state.add_log)
+                                     pi_ip, chapter_index=chapter_index, log_fn=state.add_log,
+                                     keep=monitor.adopt if monitor else None)
             state.set_now_playing(song_id, chapter_index=chapter)
             if monitor:
                 monitor.on_play()
